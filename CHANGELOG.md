@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0
+- **Trackers now stay put through restarts, so a Person keeps its tracker.** Home Assistant used to glue each tracker onto another integration's device that has the same MAC (your Companion app, router and so on). When that other integration removed or rebuilt its device, Home Assistant deleted the tracker with it, and the Person quietly lost it. The trackers no longer attach to anyone else's devices, so nothing outside this integration can delete them.
+- **One-time clean up on update.** The first start after updating lets go of any device the trackers were attached to. The trackers, their entity IDs and their history are kept.
+- **Nothing is deleted at startup any more.** 1.5.0 deleted the trackers of devices you weren't tracking every time Home Assistant started, which also removed them from any Person. Devices are now only removed when you remove them (**Remove devices you don't use**, or by unticking them in **Devices and scan settings**).
+- Trackers still show `ip`, `mac` and `host_name`. A tracker's full name may lose the device name in front of it (for example "Blake Blake's iPhone" becomes "Blake's iPhone"); its entity ID does not change.
+- Needs a recent Home Assistant (2026.10 or later) for the full fix. On older versions it works as before.
+- If a Person already lost a tracker, pick it once more. It will stay from now on.
+
 ## 1.5.0
 - **Remove devices you don't use.** New **Remove devices you don't use** option in the menu. Tick the ones you want gone and they stop being tracked, and their tracker entities are deleted from Home Assistant, along with their names and extra signals.
 - **Unticking a device in "Devices and scan settings" now deletes its entity too.** Before, the dead entity stayed behind in Home Assistant forever.
