@@ -1,9 +1,10 @@
 """Device tracker entities for WiFi Presence."""
 from __future__ import annotations
 
-from homeassistant.components.device_tracker import ScannerEntity, SourceType
+from homeassistant.components.device_tracker import SourceType
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -12,27 +13,52 @@ from .const import CONF_NAMES, CONF_TRACKED, DOMAIN, SOURCE_BLUETOOTH, SOURCE_WI
 from .coordinator import WifiScanCoordinator
 from .helpers import ble_address, is_ble_key
 
+# Newer Home Assistant has a tracker base class that does NOT glue the tracker onto
+# another integration's device with the same MAC address. That gluing is what made
+# trackers disappear: when the other integration removed or rebuilt its device, Home
+# Assistant deleted our tracker with it, and the Person lost it. Older Home Assistant
+# only has ScannerEntity, so fall back to that there.
+try:
+    from homeassistant.components.device_tracker import BaseScannerEntity as _TrackerBase
+
+    DETACHED = True
+except ImportError:  # older Home Assistant
+    from homeassistant.components.device_tracker import ScannerEntity as _TrackerBase
+
+    DETACHED = False
+
 
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: WifiScanCoordinator = entry.runtime_data
-    _remove_orphans(hass, entry)
+    if DETACHED:
+        _detach_from_other_devices(hass, entry)
     async_add_entities(
         WifiPresenceDevice(coordinator, key) for key in entry.options.get(CONF_TRACKED, [])
     )
 
 
-def _remove_orphans(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Delete tracker entities left behind by devices you stopped tracking."""
-    wanted = {f"{DOMAIN}_{key}".lower() for key in entry.options.get(CONF_TRACKED, [])}
+def _detach_from_other_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Let go of other integrations' devices that older versions got attached to.
+
+    The tracker is unlinked first, so removing our config entry from the device
+    (which can delete the device) can never take the tracker, or the Person's
+    link to it, down with it.
+    """
     registry = er.async_get(hass)
+    devices = dr.async_get(hass)
     for item in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if item.domain == "device_tracker" and item.platform == DOMAIN and (item.unique_id or "").lower() not in wanted:
-            registry.async_remove(item.entity_id)
+        if item.domain != "device_tracker" or item.platform != DOMAIN or not item.device_id:
+            continue
+        device_id = item.device_id
+        registry.async_update_entity(item.entity_id, device_id=None)
+        device = devices.async_get(device_id)
+        if device is not None and entry.entry_id in device.config_entries:
+            devices.async_update_device(device_id, remove_config_entry_id=entry.entry_id)
 
 
-class WifiPresenceDevice(CoordinatorEntity[WifiScanCoordinator], ScannerEntity):
+class WifiPresenceDevice(CoordinatorEntity[WifiScanCoordinator], _TrackerBase):
     """One tracked device: WiFi only, Bluetooth only, or both.
 
     Home when ANY signal has seen it recently (WiFi, Bluetooth, or a linked
@@ -102,6 +128,12 @@ class WifiPresenceDevice(CoordinatorEntity[WifiScanCoordinator], ScannerEntity):
     def extra_state_attributes(self) -> dict:
         status = self.coordinator.status(self._key)
         attrs: dict = {"connected_via": status["sources"]}
+        if DETACHED:  # the older base class adds these itself
+            if self.ip_address:
+                attrs["ip"] = self.ip_address
+            attrs["mac"] = self.mac_address
+            if self.hostname:
+                attrs["host_name"] = self.hostname
         if status["last_seen"] is not None:
             attrs["last_seen"] = status["last_seen"].isoformat()
         dev = self._device
