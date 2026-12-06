@@ -1,0 +1,57 @@
+name: Auto release
+
+# After every merge to main: if the integration's code changed but its version did not, bump the
+# patch version in manifest.json (and add a CHANGELOG line). Then, if there is no GitHub release
+# for that version yet, create it. Docs, tests and workflow changes do not make a new version.
+# If you bump the version yourself, it just gets released.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release when the integration changed
+    runs-on: ubuntu-latest
+    if: github.actor != 'github-actions[bot]'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Bump version
+        id: bump
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: python3 .github/scripts/auto_release.py | tee -a "$GITHUB_OUTPUT"
+
+      - name: Push the new version
+        if: steps.bump.outputs.bumped == 'yes'
+        run: |
+          for _ in 1 2 3; do
+            git pull --rebase origin main && git push origin HEAD:main && exit 0
+            sleep 5
+          done
+          exit 1
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSIONS: ${{ steps.bump.outputs.versions }}
+        run: |
+          for v in $VERSIONS; do
+            if gh release view "$v" >/dev/null 2>&1; then
+              echo "$v is already released."
+              continue
+            fi
+            gh release create "$v" --target "$(git rev-parse HEAD)" --title "$v" --generate-notes \
+              || gh release view "$v" >/dev/null
+          done
