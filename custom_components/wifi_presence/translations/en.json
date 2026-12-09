@@ -90,5 +90,15 @@
       "no_devices": "No devices found yet. Wait a minute for the first scan, then try again.",
       "nothing_to_remove": "No devices are being tracked yet."
     }
+  },
+  "entity": {
+    "sensor": {
+      "nearest_room": {
+        "name": "Nearest room"
+      },
+      "distance": {
+        "name": "Distance"
+      }
+    }
   }
 }

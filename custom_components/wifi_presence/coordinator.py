@@ -14,6 +14,8 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_HOME, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
@@ -21,6 +23,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    APPLE_MANUFACTURER_ID,
     BLE_PUSH_THROTTLE,
     CONF_BLUETOOTH,
     CONF_CONSIDER_HOME,
@@ -31,11 +34,14 @@ from .const import (
     CONF_SUBNET,
     CONF_TRACKED,
     DEFAULT_CONSIDER_HOME,
+    DEFAULT_MEASURED_POWER,
     DEFAULT_SCAN_INTERVAL,
     DEFAULT_SUBNET,
     DOMAIN,
     FAST_AWAY_SECONDS,
     MAX_BLE_CHOICES,
+    PATH_LOSS_EXPONENT,
+    SCANNER_FRESH_SECONDS,
     SOURCE_BLUETOOTH,
     SOURCE_ENTITY,
     SOURCE_WIFI,
@@ -43,7 +49,10 @@ from .const import (
 from .helpers import (
     ble_address,
     is_ble_key,
+    is_ibeacon_key,
+    is_radio_key,
     is_resolvable_private,
+    parse_ibeacon,
     normalize_ble_address,
     parse_irk,
 )
@@ -107,6 +116,9 @@ class WifiScanCoordinator(DataUpdateCoordinator[dict]):
         self._ble_static: dict[str, str] = {}  # BLE address -> tracked key
         self._ble_irks: dict[str, bytes] = {}  # tracked key -> IRK bytes
         self._ble_ciphers: list[tuple[str, Any]] = []
+        self._beacons: set[str] = {k for k in self._tracked if is_ibeacon_key(k)}
+        self._last_address: dict[str, str] = {}  # tracked key -> address last heard
+        self._beacon_power: dict[str, int] = {}
         self._resolve_fn: Any = None
         self._rpa_cache: dict[str, str | None] = {}
         self._link_entities: dict[str, list[str]] = {}
@@ -170,7 +182,7 @@ class WifiScanCoordinator(DataUpdateCoordinator[dict]):
         self.async_update_listeners()
 
     def _start_bluetooth(self) -> None:
-        if not self._ble_static and not self._ble_irks:
+        if not self._ble_static and not self._ble_irks and not self._beacons:
             return
         if "bluetooth" not in self.hass.config.components:
             _LOGGER.warning(
@@ -211,6 +223,12 @@ class WifiScanCoordinator(DataUpdateCoordinator[dict]):
                     BluetoothCallbackMatcher(address=address, connectable=False)
                     for address in self._ble_static
                 ]
+                if self._beacons:
+                    matchers.append(
+                        BluetoothCallbackMatcher(
+                            manufacturer_id=APPLE_MANUFACTURER_ID, connectable=False
+                        )
+                    )
             for matcher in matchers:
                 self._unsubs.append(
                     bluetooth.async_register_callback(
@@ -220,19 +238,120 @@ class WifiScanCoordinator(DataUpdateCoordinator[dict]):
                         BluetoothScanningMode.PASSIVE,
                     )
                 )
+            # The callbacks above skip adverts that repeat the same data. Where
+            # Home Assistant offers it, also hear every advert from fixed addresses.
+            every = getattr(bluetooth, "async_register_advertisement_callback", None)
+            if every is not None:
+                for address in self._ble_static:
+                    self._unsubs.append(every(self.hass, self._async_ble_repeat, address))
             # Pick up devices Bluetooth already heard before we started.
-            now = time.monotonic()
-            for info in bluetooth.async_discovered_service_info(self.hass, False):
-                key = self._match_ble(info.address)
-                if key is None:
-                    continue
-                age = max(0.0, now - info.time)
-                if age <= self._consider_home:
-                    self._record_ble(key, age, notify=False, name=info.name)
+            self._poll_bluetooth()
         except Exception:  # noqa: BLE001 - Bluetooth trouble must never break WiFi
             _LOGGER.exception("Couldn't start Bluetooth tracking, using WiFi only")
 
     # ------------------------------------------------------------------ bluetooth
+
+    @callback
+    def _poll_bluetooth(self) -> None:
+        """Read when Bluetooth last heard each tracked device.
+
+        A tag that sends the same data over and over may never trigger a callback
+        again, which made it look away while it sat right there.
+        """
+        if not (self._ble_static or self._ble_irks or self._beacons):
+            return
+        if "bluetooth" not in self.hass.config.components:
+            return
+        try:
+            from homeassistant.components import bluetooth
+
+            if self._ble_ciphers or self._beacons:
+                infos = list(bluetooth.async_discovered_service_info(self.hass, False))
+            else:
+                infos = [
+                    info
+                    for address in self._ble_static
+                    if (
+                        info := bluetooth.async_last_service_info(
+                            self.hass, address, connectable=False
+                        )
+                    )
+                ]
+            now = time.monotonic()
+            for info in infos:
+                key = self._match_info(info)
+                if key is None:
+                    continue
+                age = max(0.0, now - info.time)
+                if age <= self._consider_home:
+                    self._record_ble(
+                        key, age, notify=False, name=info.name, address=info.address
+                    )
+        except Exception:  # noqa: BLE001 - Bluetooth trouble must never break WiFi
+            _LOGGER.debug("Couldn't read Bluetooth history", exc_info=True)
+
+    def discovered_beacons(self) -> dict[str, dict]:
+        """iBeacons heard right now, by tracked-device key."""
+        if "bluetooth" not in self.hass.config.components:
+            return {}
+        try:
+            from homeassistant.components import bluetooth
+
+            found: dict[str, dict] = {}
+            for info in bluetooth.async_discovered_service_info(self.hass, False):
+                if beacon := parse_ibeacon(info.manufacturer_data):
+                    name = "" if info.name.upper() == info.address.upper() else info.name
+                    found[beacon[0]] = {"name": name, "rssi": info.rssi}
+            return found
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def location(self, key: str) -> dict | None:
+        """Which adapter or proxy hears the device best right now, and how far."""
+        address = self._last_address.get(key)
+        if not address or SOURCE_BLUETOOTH not in self.status(key)["sources"]:
+            return None
+        try:
+            from homeassistant.components import bluetooth
+
+            now = time.monotonic()
+            best = None
+            for found in bluetooth.async_scanner_devices_by_address(
+                self.hass, address, False
+            ):
+                stamps = getattr(found.scanner, "discovered_device_timestamps", {})
+                heard = stamps.get(address)
+                if heard is not None and now - heard > SCANNER_FRESH_SECONDS:
+                    continue
+                rssi = found.advertisement.rssi
+                if best is None or rssi > best[0]:
+                    best = (rssi, found.scanner)
+        except Exception:  # noqa: BLE001
+            return None
+        if best is None:
+            return None
+        rssi, scanner = best
+        power = self._beacon_power.get(key, DEFAULT_MEASURED_POWER)
+        meters = 10 ** ((power - rssi) / (10 * PATH_LOSS_EXPONENT))
+        return {
+            "area": self._scanner_area(scanner.source),
+            "scanner": scanner.name,
+            "rssi": rssi,
+            "distance_ft": round(meters * 3.28084, 1),
+        }
+
+    def _scanner_area(self, source: str) -> str | None:
+        registry = dr.async_get(self.hass)
+        connections = {(dr.CONNECTION_BLUETOOTH, source)}
+        if hasattr(registry, "async_get_devices"):
+            devices = registry.async_get_devices(connections=connections)
+        else:
+            device = registry.async_get_device(connections=connections)
+            devices = [device] if device else []
+        for device in devices:
+            if device.area_id and (area := ar.async_get(self.hass).async_get_area(device.area_id)):
+                return area.name
+        return None
 
     def discovered_bluetooth(self) -> list[dict]:
         """Bluetooth devices heard right now, for the options screen.
@@ -283,15 +402,33 @@ class WifiScanCoordinator(DataUpdateCoordinator[dict]):
         self._rpa_cache[address] = result
         return result
 
+    def _match_info(self, info: Any) -> str | None:
+        """Match an advert by iBeacon id first, then by address or IRK."""
+        if self._beacons and (beacon := parse_ibeacon(info.manufacturer_data)):
+            key, power = beacon
+            if key in self._beacons:
+                self._beacon_power[key] = power
+                return key
+        return self._match_ble(info.address)
+
     @callback
     def _async_ble_advert(self, service_info: Any, change: Any) -> None:
-        key = self._match_ble(service_info.address)
+        key = self._match_info(service_info)
         if key is not None:
-            self._record_ble(key, name=service_info.name)
+            self._record_ble(key, name=service_info.name, address=service_info.address)
+
+    @callback
+    def _async_ble_repeat(self, service_info: Any) -> None:
+        self._async_ble_advert(service_info, None)
 
     @callback
     def _record_ble(
-        self, key: str, age: float = 0.0, notify: bool = True, name: str | None = None
+        self,
+        key: str,
+        age: float = 0.0,
+        notify: bool = True,
+        name: str | None = None,
+        address: str | None = None,
     ) -> None:
         now = dt_util.utcnow()
         seen_at = now - timedelta(seconds=age)
@@ -299,15 +436,17 @@ class WifiScanCoordinator(DataUpdateCoordinator[dict]):
         dev = self.devices.setdefault(key, {"ip": None, "hostname": None, "seen": {}})
         # Bluetooth-only devices take their name from Bluetooth.
         if (
-            is_ble_key(key)
+            is_radio_key(key)
             and not dev.get("hostname")
             and name
-            and name.upper() != ble_address(key)
+            and name.upper() != (address or "").upper()
         ):
             dev["hostname"] = name
         previous = dev["seen"].get(SOURCE_BLUETOOTH)
         if previous is None or seen_at > previous:
             dev["seen"][SOURCE_BLUETOOTH] = seen_at
+            if address:
+                self._last_address[key] = address
         if not notify:
             return
         last_push = self._last_push.get(key)
@@ -542,14 +681,16 @@ class WifiScanCoordinator(DataUpdateCoordinator[dict]):
         tracked_ips = {
             key: dev["ip"]
             for key, dev in self.devices.items()
-            if key in self._tracked and not is_ble_key(key) and dev.get("ip")
+            if key in self._tracked and not is_radio_key(key) and dev.get("ip")
         }
         try:
             found = await self.hass.async_add_executor_job(self._scan, tracked_ips)
         except Exception:  # noqa: BLE001 - a bad scan must never mark people away
             _LOGGER.exception("WiFi scan failed, keeping last known states")
+            self._poll_bluetooth()
             return self.devices
 
+        self._poll_bluetooth()
         now = dt_util.utcnow()
         new_macs = []
         for mac, ip in found.items():
@@ -562,7 +703,7 @@ class WifiScanCoordinator(DataUpdateCoordinator[dict]):
             dev["seen"][SOURCE_WIFI] = now
 
         for key in self._tracked:
-            if key in found or is_ble_key(key):
+            if key in found or is_radio_key(key):
                 continue
             state = self.status(key)
             if state["connected"]:

@@ -10,6 +10,7 @@ from homeassistant.config_entries import ConfigFlow, OptionsFlow
 from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
@@ -36,9 +37,12 @@ from .helpers import (
     ble_key,
     bluetooth_manufacturers,
     is_ble_key,
+    is_ibeacon_key,
+    is_radio_key,
     is_random_mac,
     normalize_ble_address,
     parse_irk,
+    release_device,
 )
 
 MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
@@ -125,6 +129,11 @@ class WifiPresenceOptionsFlow(OptionsFlow):
                 bits.append(f"{item['rssi']} dBm")
             extra = f" ({', '.join(bits)})" if bits else ""
             return f"Bluetooth - {name} - {address}{extra}"
+        if is_ibeacon_key(key):
+            item = coordinator.discovered_beacons().get(key, {}) if coordinator else {}
+            name = names.get(key) or (dev or {}).get("hostname") or item.get("name") or "Unknown"
+            rssi = f" ({item['rssi']} dBm)" if item.get("rssi") is not None else ""
+            return f"iBeacon - {name} - {key.split(':', 1)[1][-16:]}{rssi}"
         name = names.get(key) or (dev or {}).get("hostname") or "Unknown"
         ip = (dev or {}).get("ip")
         label = " - ".join(["WiFi", name] + ([ip] if ip else []) + [key])
@@ -135,7 +144,8 @@ class WifiPresenceOptionsFlow(OptionsFlow):
         coordinator = self._coordinator
         keys = list(dict.fromkeys(self.config_entry.options.get(CONF_TRACKED, [])))
         if coordinator:
-            keys += [k for k in coordinator.devices if not is_ble_key(k) and k not in keys]
+            keys += [k for k in coordinator.devices if not is_radio_key(k) and k not in keys]
+            keys += [k for k in coordinator.discovered_beacons() if k not in keys]
         keys += [ble_key(a) for a in ctx[0] if ble_key(a) not in keys]
         return {key: self._label(key, ctx) for key in keys}
 
@@ -223,15 +233,21 @@ class WifiPresenceOptionsFlow(OptionsFlow):
     # ------------------------------------------------------ remove devices
 
     def _forget_entities(self, keys) -> None:
-        """Delete the tracker entities of devices that are no longer tracked.
+        """Delete the device and entities of anything no longer tracked.
 
-        Without this, an untracked device leaves a dead entity behind in Home Assistant.
+        Without this, an untracked device leaves dead entries behind in Home Assistant.
         """
         registry = er.async_get(self.hass)
+        devices = dr.async_get(self.hass)
+        entry_id = self.config_entry.entry_id
         for key in keys:
-            entity_id = registry.async_get_entity_id("device_tracker", DOMAIN, f"{DOMAIN}_{key}")
-            if entity_id:
-                registry.async_remove(entity_id)
+            for platform, suffix in (("device_tracker", ""), ("sensor", "_room"), ("sensor", "_distance")):
+                entity_id = registry.async_get_entity_id(platform, DOMAIN, f"{DOMAIN}_{key}{suffix}")
+                if entity_id:
+                    registry.async_remove(entity_id)
+            for device in dr.async_entries_for_config_entry(devices, entry_id):
+                if (DOMAIN, key) in device.identifiers:
+                    release_device(devices, device, entry_id)
 
     async def async_step_remove(self, user_input=None):
         """Pick tracked devices you don't use any more and remove them for good."""

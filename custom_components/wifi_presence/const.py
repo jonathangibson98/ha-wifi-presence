@@ -26,7 +26,15 @@ DEFAULT_CONSIDER_HOME = 600  # iPhones can go quiet for several minutes
 # A tracked device is identified by a "key":
 #   - a WiFi MAC like aa:bb:cc:dd:ee:ff (WiFi device, can also be linked to Bluetooth)
 #   - "ble:aa:bb:cc:dd:ee:ff" (Bluetooth-only device)
+#   - "ibeacon:<uuid>_<major>_<minor>" (an iBeacon, even if its address changes)
 BLE_KEY_PREFIX = "ble:"
+IBEACON_KEY_PREFIX = "ibeacon:"
+APPLE_MANUFACTURER_ID = 76
+
+# Room and distance sensors
+SCANNER_FRESH_SECONDS = 90  # ignore a scanner that hasn't heard it for this long
+DEFAULT_MEASURED_POWER = -59  # typical signal at 1 meter
+PATH_LOSS_EXPONENT = 3.0  # indoors, through some walls
 MAX_BLE_CHOICES = 150
 
 # The signals that can say "this device is home".
