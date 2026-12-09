@@ -5,7 +5,15 @@ import base64
 import binascii
 import re
 
-from .const import BLE_KEY_PREFIX
+from .const import (
+    APPLE_MANUFACTURER_ID,
+    BLE_KEY_PREFIX,
+    CONF_BLUETOOTH,
+    CONF_IRK,
+    CONF_LINKS,
+    CONF_NAMES,
+    IBEACON_KEY_PREFIX,
+)
 
 _BLE_RE = re.compile(r"^([0-9A-F]{2}:){5}[0-9A-F]{2}$")
 
@@ -84,3 +92,55 @@ def is_resolvable_private(address: str) -> bool:
         return int(address[:2], 16) & 0xC0 == 0x40
     except ValueError:
         return False
+
+
+def is_ibeacon_key(key: str) -> bool:
+    return key.startswith(IBEACON_KEY_PREFIX)
+
+
+def is_radio_key(key: str) -> bool:
+    """True for devices with no WiFi side at all."""
+    return is_ble_key(key) or is_ibeacon_key(key)
+
+
+def parse_ibeacon(manufacturer_data) -> tuple[str, int] | None:
+    """(key, measured power) if the advert is an iBeacon, else None."""
+    data = (manufacturer_data or {}).get(APPLE_MANUFACTURER_ID)
+    if not data or len(data) < 23 or data[0] != 0x02 or data[1] != 0x15:
+        return None
+    major = int.from_bytes(data[18:20], "big")
+    minor = int.from_bytes(data[20:22], "big")
+    power = int.from_bytes(data[22:23], "big", signed=True)
+    return f"{IBEACON_KEY_PREFIX}{data[2:18].hex()}_{major}_{minor}", power
+
+
+def uses_bluetooth(entry, key: str) -> bool:
+    """True if this tracked device has any Bluetooth signal."""
+    if is_radio_key(key):
+        return True
+    link = (entry.options.get(CONF_LINKS) or {}).get(key) or {}
+    return bool(link.get(CONF_BLUETOOTH) or link.get(CONF_IRK))
+
+
+def device_name(coordinator, key: str) -> str:
+    """Your name for it, else what the network or Bluetooth calls it."""
+    names = coordinator.config_entry.options.get(CONF_NAMES) or {}
+    if names.get(key):
+        return names[key]
+    dev = coordinator.devices.get(key)
+    if dev and dev.get("hostname"):
+        return dev["hostname"]
+    if is_ble_key(key):
+        return f"Bluetooth {ble_address(key)}"
+    if is_ibeacon_key(key):
+        uuid, major, minor = key[len(IBEACON_KEY_PREFIX):].split("_")
+        return f"iBeacon {uuid[-6:]} {major}/{minor}"
+    return f"WiFi {key}"
+
+
+def release_device(registry, device, entry_id: str) -> None:
+    """Let go of a device: delete it if it's only ours, else just unlink us."""
+    if set(device.config_entries) <= {entry_id}:
+        registry.async_remove_device(device.id)
+    else:  # older Home Assistant, device shared with another integration
+        registry.async_update_device(device.id, remove_config_entry_id=entry_id)

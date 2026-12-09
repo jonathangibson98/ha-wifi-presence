@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.7.0
+- **Every tracked device now gets its own device** in Home Assistant. Entity IDs stay the same.
+- **Delete button.** Open a device and use the menu to delete it. It stops being tracked.
+- **Empty leftover devices are cleaned up** at startup.
+- **iBeacons** can be tracked by their ID, even if their address changes.
+- **Nearest room and Distance sensors** for devices that use Bluetooth (idea from Bermuda). Rooms need more than one scanner to mean much; distance is a rough estimate.
+- **Fewer false "away" for Bluetooth tags** that repeat the same advert.
+
 ## 1.6.0
 - **Trackers now stay put through restarts, so a Person keeps its tracker.** Home Assistant used to glue each tracker onto another integration's device that has the same MAC (your Companion app, router and so on). When that other integration removed or rebuilt its device, Home Assistant deleted the tracker with it, and the Person quietly lost it. The trackers no longer attach to anyone else's devices, so nothing outside this integration can delete them.
 - **One-time clean up on update.** The first start after updating lets go of any device the trackers were attached to. The trackers, their entity IDs and their history are kept.

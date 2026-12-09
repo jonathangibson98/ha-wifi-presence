@@ -9,9 +9,10 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import CONF_NAMES, CONF_TRACKED, DOMAIN, SOURCE_BLUETOOTH, SOURCE_WIFI
+from .const import CONF_TRACKED, DOMAIN, SOURCE_BLUETOOTH, SOURCE_WIFI
 from .coordinator import WifiScanCoordinator
-from .helpers import ble_address, is_ble_key
+from .entity import tracked_device_info
+from .helpers import ble_address, is_ble_key, is_ibeacon_key, is_radio_key, release_device
 
 # Newer Home Assistant has a tracker base class that does NOT glue the tracker onto
 # another integration's device with the same MAC address. That gluing is what made
@@ -52,10 +53,14 @@ def _detach_from_other_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
         if item.domain != "device_tracker" or item.platform != DOMAIN or not item.device_id:
             continue
         device_id = item.device_id
+        own = devices.async_get(device_id)
+        # Our own per-tracker devices stay; only let go of other integrations'.
+        if own is not None and any(d == DOMAIN for d, _ in own.identifiers):
+            continue
         registry.async_update_entity(item.entity_id, device_id=None)
         device = devices.async_get(device_id)
         if device is not None and entry.entry_id in device.config_entries:
-            devices.async_update_device(device_id, remove_config_entry_id=entry.entry_id)
+            release_device(devices, device, entry.entry_id)
 
 
 class WifiPresenceDevice(CoordinatorEntity[WifiScanCoordinator], _TrackerBase):
@@ -70,10 +75,16 @@ class WifiPresenceDevice(CoordinatorEntity[WifiScanCoordinator], _TrackerBase):
         {"last_seen", "wifi_last_seen", "bluetooth_last_seen"}
     )
 
+    # The tracker is the main thing on its device, and takes the device's name.
+    _attr_has_entity_name = True
+    _attr_name = None
+    _attr_entity_category = None
+
     def __init__(self, coordinator: WifiScanCoordinator, key: str) -> None:
         super().__init__(coordinator)
         self._key = key
-        self._ble_only = is_ble_key(key)
+        self._ble_only = is_radio_key(key)
+        self._attr_device_info = tracked_device_info(coordinator, key)
         # WiFi devices keep their old unique id (wifi_presence_<mac>), so nothing
         # changes for trackers that already exist.
         self._attr_unique_id = f"{DOMAIN}_{key}"
@@ -89,20 +100,6 @@ class WifiPresenceDevice(CoordinatorEntity[WifiScanCoordinator], _TrackerBase):
         return self.coordinator.devices.get(self._key)
 
     @property
-    def name(self) -> str:
-        # The name you gave the device wins, then the name the network or
-        # Bluetooth reports.
-        names = self.coordinator.config_entry.options.get(CONF_NAMES) or {}
-        if names.get(self._key):
-            return names[self._key]
-        dev = self._device
-        if dev and dev.get("hostname"):
-            return dev["hostname"]
-        if self._ble_only:
-            return f"Bluetooth {ble_address(self._key)}"
-        return f"WiFi {self._key}"
-
-    @property
     def source_type(self) -> SourceType:
         return SourceType.BLUETOOTH if self._ble_only else SourceType.ROUTER
 
@@ -111,8 +108,10 @@ class WifiPresenceDevice(CoordinatorEntity[WifiScanCoordinator], _TrackerBase):
         return self.coordinator.status(self._key)["connected"]
 
     @property
-    def mac_address(self) -> str:
-        return ble_address(self._key).lower() if self._ble_only else self._key
+    def mac_address(self) -> str | None:
+        if is_ibeacon_key(self._key):
+            return None
+        return ble_address(self._key).lower() if is_ble_key(self._key) else self._key
 
     @property
     def ip_address(self) -> str | None:
@@ -131,7 +130,8 @@ class WifiPresenceDevice(CoordinatorEntity[WifiScanCoordinator], _TrackerBase):
         if DETACHED:  # the older base class adds these itself
             if self.ip_address:
                 attrs["ip"] = self.ip_address
-            attrs["mac"] = self.mac_address
+            if self.mac_address:
+                attrs["mac"] = self.mac_address
             if self.hostname:
                 attrs["host_name"] = self.hostname
         if status["last_seen"] is not None:

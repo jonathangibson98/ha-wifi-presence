@@ -78,7 +78,13 @@ Not listed? Wait a minute and reopen Configure (WiFi devices need to be on the n
 
 Phones that rotate their Bluetooth address aren't in the Bluetooth list, because an address that keeps changing can't be tracked. Track the phone's WiFi entry and give it an IRK (below).
 
+### Rooms, distance and iBeacons
+
+Every tracked device has its own device page. Devices that use Bluetooth also get **Nearest room** (the area of the adapter or proxy that hears it best) and **Distance** (a rough estimate from signal strength). With only one scanner the room is always that scanner's room, so add ESPHome or Shelly proxies for more. iBeacons show up in the device list as `iBeacon - ...`.
+
 ### Remove devices you don't use
+
+Open the device's page, then the three-dot menu → **Delete**. Or:
 
 Click **Configure** → **Remove devices you don't use**, tick the ones you want gone and submit. They stop being tracked and their entities are deleted from Home Assistant, together with their names and extra signals. Unticking a device in **Devices and scan settings** does the same. Anything still on your network can be added back later.
 
