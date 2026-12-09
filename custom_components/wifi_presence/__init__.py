@@ -10,6 +10,7 @@ from homeassistant.helpers import entity_registry as er
 from .const import CONF_LINKS, CONF_NAMES, CONF_TRACKED, DOMAIN
 from .coordinator import WifiScanCoordinator
 from .helpers import release_device
+from .panel import async_register_panel, async_remove_panel
 
 PLATFORMS = [Platform.DEVICE_TRACKER, Platform.SENSOR]
 
@@ -25,6 +26,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _remove_leftover_devices(hass, entry)
+    await async_register_panel(hass)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
 
@@ -32,7 +34,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator: WifiScanCoordinator = entry.runtime_data
     await coordinator.async_save_now()
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    # Keep the page during a reload; drop it when the integration is turned off.
+    if unloaded and entry.disabled_by is not None:
+        async_remove_panel(hass)
+    return unloaded
 
 
 async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -70,3 +76,7 @@ async def async_remove_config_entry_device(
             }
         hass.config_entries.async_update_entry(entry, options=options)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    async_remove_panel(hass)
