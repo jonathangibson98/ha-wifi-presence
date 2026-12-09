@@ -5,6 +5,9 @@ import base64
 import binascii
 import re
 
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
+
 from .const import (
     APPLE_MANUFACTURER_ID,
     BLE_KEY_PREFIX,
@@ -12,6 +15,7 @@ from .const import (
     CONF_IRK,
     CONF_LINKS,
     CONF_NAMES,
+    DOMAIN,
     IBEACON_KEY_PREFIX,
 )
 
@@ -144,3 +148,26 @@ def release_device(registry, device, entry_id: str) -> None:
         registry.async_remove_device(device.id)
     else:  # older Home Assistant, device shared with another integration
         registry.async_update_device(device.id, remove_config_entry_id=entry_id)
+
+
+def forget_keys(hass, entry_id: str, keys) -> None:
+    """Delete the device and entities of anything no longer tracked.
+
+    Without this, an untracked device leaves dead entries behind in Home Assistant.
+    """
+    registry = er.async_get(hass)
+    devices = dr.async_get(hass)
+    for key in keys:
+        for platform, suffix in (
+            ("device_tracker", ""),
+            ("sensor", "_room"),
+            ("sensor", "_distance"),
+        ):
+            entity_id = registry.async_get_entity_id(
+                platform, DOMAIN, f"{DOMAIN}_{key}{suffix}"
+            )
+            if entity_id:
+                registry.async_remove(entity_id)
+        for device in dr.async_entries_for_config_entry(devices, entry_id):
+            if (DOMAIN, key) in device.identifiers:
+                release_device(devices, device, entry_id)

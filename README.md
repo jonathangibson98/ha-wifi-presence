@@ -78,6 +78,10 @@ Not listed? Wait a minute and reopen Configure (WiFi devices need to be on the n
 
 Phones that rotate their Bluetooth address aren't in the Bluetooth list, because an address that keeps changing can't be tracked. Track the phone's WiFi entry and give it an IRK (below).
 
+### Sidebar page
+
+Admins get a **WiFi Presence** page in the sidebar that lists everything found, with search, filters, sorting and **Track**, **Remove** and **Rename** buttons. Signal strength is only shown for Bluetooth.
+
 ### Rooms, distance and iBeacons
 
 Every tracked device has its own device page. Devices that use Bluetooth also get **Nearest room** (the area of the adapter or proxy that hears it best) and **Distance** (a rough estimate from signal strength). With only one scanner the room is always that scanner's room, so add ESPHome or Shelly proxies for more. iBeacons show up in the device list as `iBeacon - ...`.

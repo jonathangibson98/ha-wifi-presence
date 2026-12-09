@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.8.0
+- **New WiFi Presence page in the sidebar**, laid out like a Bluetooth scanner app: every WiFi device, Bluetooth device and iBeacon with details and signal strength. Search, filter, sort, track, remove and rename from one place.
+
 ## 1.7.0
 - **Every tracked device now gets its own device** in Home Assistant. Entity IDs stay the same.
 - **Delete button.** Open a device and use the menu to delete it. It stops being tracked.

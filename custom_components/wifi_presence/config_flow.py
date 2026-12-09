@@ -10,8 +10,6 @@ from homeassistant.config_entries import ConfigFlow, OptionsFlow
 from homeassistant.const import CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
 
 from .const import (
@@ -36,13 +34,13 @@ from .helpers import (
     ble_address,
     ble_key,
     bluetooth_manufacturers,
+    forget_keys,
     is_ble_key,
     is_ibeacon_key,
     is_radio_key,
     is_random_mac,
     normalize_ble_address,
     parse_irk,
-    release_device,
 )
 
 MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
@@ -233,21 +231,7 @@ class WifiPresenceOptionsFlow(OptionsFlow):
     # ------------------------------------------------------ remove devices
 
     def _forget_entities(self, keys) -> None:
-        """Delete the device and entities of anything no longer tracked.
-
-        Without this, an untracked device leaves dead entries behind in Home Assistant.
-        """
-        registry = er.async_get(self.hass)
-        devices = dr.async_get(self.hass)
-        entry_id = self.config_entry.entry_id
-        for key in keys:
-            for platform, suffix in (("device_tracker", ""), ("sensor", "_room"), ("sensor", "_distance")):
-                entity_id = registry.async_get_entity_id(platform, DOMAIN, f"{DOMAIN}_{key}{suffix}")
-                if entity_id:
-                    registry.async_remove(entity_id)
-            for device in dr.async_entries_for_config_entry(devices, entry_id):
-                if (DOMAIN, key) in device.identifiers:
-                    release_device(devices, device, entry_id)
+        forget_keys(self.hass, self.config_entry.entry_id, keys)
 
     async def async_step_remove(self, user_input=None):
         """Pick tracked devices you don't use any more and remove them for good."""
